@@ -1,0 +1,2 @@
+"""Terminal rendering for Acorn."""
+
