@@ -68,6 +68,12 @@ def health() -> None:
 
 
 @app.command()
+def status() -> None:
+    """Alias for health."""
+    health()
+
+
+@app.command()
 def diff(
     paths: Annotated[list[Path] | None, typer.Argument(help="Files or directories to compare.")] = None,
     staged: Annotated[bool, typer.Option("--staged", help="Compare the Nursery with the last Acorn.")] = False,

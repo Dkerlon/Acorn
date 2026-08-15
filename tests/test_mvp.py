@@ -50,6 +50,18 @@ def test_add_health_seed_and_forest_flow(tmp_path: Path, monkeypatch: pytest.Mon
     assert repo.index.load() == {}
 
 
+def test_status_is_alias_for_health(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    runner.invoke(app, ["plant"])
+    (tmp_path / "hello.txt").write_text("hello\n", encoding="utf-8")
+
+    result = runner.invoke(app, ["status"])
+
+    assert result.exit_code == 0
+    assert "Grove Health" in result.output
+    assert "hello.txt" in result.output
+
+
 def test_add_dot_ignores_internal_directories(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     runner.invoke(app, ["plant"])
