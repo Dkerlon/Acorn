@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import time
 from dataclasses import dataclass
+from difflib import unified_diff
 from pathlib import Path
 
 from acorn.core.index import Index, IndexEntry
@@ -28,6 +29,31 @@ class HealthResult:
     staged: tuple[str, ...]
     modified: tuple[str, ...]
     untracked: tuple[str, ...]
+    removed: tuple[str, ...]
+    conflicts: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class DiffEntry:
+    path: str
+    status: str
+    patch: str
+
+
+@dataclass(frozen=True)
+class DiffResult:
+    entries: tuple[DiffEntry, ...]
+    staged: bool
+
+
+@dataclass(frozen=True)
+class RestoreResult:
+    restored: tuple[str, ...]
+    unstaged: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class RmResult:
     removed: tuple[str, ...]
 
 
@@ -95,6 +121,8 @@ class GraftResult:
 
 
 class Repository:
+    REMOVED_HASH = "0" * 64
+
     def __init__(self, root: Path) -> None:
         self.root = root.resolve()
         self.acorn_dir = self.root / ACORN_DIR
@@ -163,6 +191,29 @@ class Repository:
         self.index.save(entries)
         return AddResult(files=tuple(added))
 
+    def rm(self, paths: tuple[Path, ...]) -> RmResult:
+        if not paths:
+            raise AcornError("choose at least one path to remove.")
+
+        entries = self.index.load()
+        current_tree = self._current_tree_entries()
+        selected = self._selected_paths(paths, set(current_tree) | set(entries))
+        removed: list[str] = []
+
+        for path in selected:
+            target = self.root / path
+            if target.exists() and target.is_file():
+                target.unlink()
+            if path in current_tree:
+                entries[path] = self._removed_entry(path)
+            else:
+                entries.pop(path, None)
+            removed.append(path)
+
+        self.index.save(entries)
+        self._remove_empty_dirs()
+        return RmResult(removed=tuple(sorted(removed)))
+
     def health(self) -> HealthResult:
         entries = self.index.load()
         current_tree = self._current_tree_entries()
@@ -173,13 +224,15 @@ class Repository:
         )
         tracked_paths = set(current_tree) | set(entries)
         workspace = self._workspace_hashes()
+        baseline = self._index_overlay(current_tree, entries)
+        conflicts = self._conflicted_paths()
 
         modified = sorted(
             path
             for path in tracked_paths
-            if path in workspace and path not in entries and current_tree.get(path) != workspace[path]
+            if path in workspace and baseline.get(path) != workspace[path]
         )
-        removed = sorted(path for path in tracked_paths if path not in workspace and path not in entries)
+        removed = sorted(path for path in tracked_paths if path not in workspace and path in baseline)
         untracked = sorted(path for path in workspace if path not in tracked_paths)
 
         return HealthResult(
@@ -189,9 +242,71 @@ class Repository:
             modified=tuple(modified),
             untracked=tuple(untracked),
             removed=tuple(removed),
+            conflicts=conflicts,
         )
 
+    def diff(self, paths: tuple[Path, ...] = (), staged: bool = False) -> DiffResult:
+        index_entries = self.index.load()
+        current_tree = self._current_tree_entries()
+        workspace = self._workspace_hashes()
+        workspace_content = self._workspace_content()
+
+        before = current_tree
+        after = self._index_overlay(current_tree, index_entries) if staged else workspace
+        if not staged:
+            before = self._index_overlay(current_tree, index_entries)
+
+        selected = self._selected_paths(paths, set(before) | set(after), require_known=False)
+        diff_paths = sorted(path for path in selected if before.get(path) != after.get(path))
+        entries = tuple(
+            self._diff_entry(
+                path,
+                before.get(path),
+                after.get(path),
+                after_content=workspace_content.get(path) if not staged else None,
+            )
+            for path in diff_paths
+        )
+        return DiffResult(entries=entries, staged=staged)
+
+    def restore(self, paths: tuple[Path, ...], staged: bool = False) -> RestoreResult:
+        if not paths:
+            raise AcornError("choose at least one path to restore.")
+
+        index_entries = self.index.load()
+        current_tree = self._current_tree_entries()
+
+        if staged:
+            selected = self._selected_paths(paths, set(index_entries))
+            for path in selected:
+                index_entries.pop(path, None)
+            self.index.save(index_entries)
+            return RestoreResult(restored=(), unstaged=tuple(sorted(selected)))
+
+        baseline = self._index_overlay(current_tree, index_entries)
+        selected = self._selected_paths(paths, set(baseline))
+        restored: list[str] = []
+        for path in sorted(selected):
+            target = self.root / path
+            hash_value = baseline.get(path)
+            if hash_value is None:
+                if target.exists() and target.is_file():
+                    target.unlink()
+                    restored.append(path)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(self._leaf_content(hash_value))
+            restored.append(path)
+        self._remove_empty_dirs()
+        return RestoreResult(restored=tuple(restored), unstaged=())
+
     def seed(self, message: str, author: str = "Acorn User <acorn@example.local>") -> SeedResult:
+        conflicts = self._conflicted_paths()
+        if conflicts:
+            raise AcornError(f"cannot seed with unresolved graft conflicts: {', '.join(conflicts)}")
+        if self._has_graft_in_progress():
+            raise AcornError("cannot seed with a graft in progress. Run 'acorn graft --continue'.")
+
         entries = self.index.load()
         if not entries:
             raise AcornError("nothing in the Nursery. Run 'acorn add <path>' first.")
@@ -200,7 +315,10 @@ class Repository:
         base_entries = self._current_tree_entries()
         snapshot = dict(base_entries)
         for path, entry in entries.items():
-            snapshot[path] = entry.hash
+            if self._is_removed_entry(entry):
+                snapshot.pop(path, None)
+            else:
+                snapshot[path] = entry.hash
 
         tree_hash, tree_events = self._write_tree(snapshot)
         acorn = Acorn(
@@ -418,7 +536,10 @@ class Repository:
         source_entries = self._tree_entries_for_acorn(source_hash)
         merged_entries, conflicts = self._merge_entries(base_entries, current_entries, source_entries)
         if conflicts:
+            self._checkout_tree(merged_entries, current_entries)
             self._write_conflicts(conflicts, current_entries, source_entries)
+            self._write_graft_state(source_hash, message or f"Graft {source} into {target}")
+            self.index.save({})
             raise AcornError(f"graft has conflicts: {', '.join(conflicts)}")
 
         acorn_hash = self._write_merge_acorn(
@@ -437,6 +558,50 @@ class Repository:
             source_hash=source_hash,
             mode="merge",
             files_changed=self._count_changed_paths(current_entries, merged_entries),
+        )
+
+    def continue_graft(
+        self,
+        message: str | None = None,
+        author: str = "Acorn User <acorn@example.local>",
+    ) -> GraftResult:
+        source_hash = self._read_graft_head()
+        if source_hash is None:
+            raise AcornError("no graft in progress.")
+
+        conflicts = self._conflicted_paths()
+        if conflicts:
+            raise AcornError(f"resolve graft conflicts before continuing: {', '.join(conflicts)}")
+
+        health = self.health()
+        if any((health.modified, health.removed, health.untracked)):
+            raise AcornError("add resolved files to the Nursery before continuing the graft.")
+        if not health.staged:
+            raise AcornError("nothing in the Nursery. Run 'acorn add <path>' after resolving conflicts.")
+
+        current_hash = self.refs.current_acorn()
+        if current_hash is None:
+            raise AcornError("cannot continue graft without a current Acorn.")
+
+        current_entries = self._tree_entries_for_acorn(current_hash)
+        index_entries = self.index.load()
+        merged_entries = self._index_overlay(current_entries, index_entries)
+        acorn_hash = self._write_merge_acorn(
+            merged_entries,
+            (current_hash, source_hash),
+            message or self._read_graft_message() or "Continue graft",
+            author,
+        )
+        self.refs.update_current(acorn_hash)
+        self.index.save({})
+        self._clear_graft_state()
+        return GraftResult(
+            source="pending graft",
+            target=self.refs.current_branch(),
+            acorn_hash=acorn_hash,
+            source_hash=source_hash,
+            mode="merge",
+            files_changed=len(index_entries),
         )
 
     def _write_merge_acorn(
@@ -478,6 +643,94 @@ class Repository:
             leaf = Leaf(path.read_bytes())
             hashes[rel_path] = leaf.hash
         return hashes
+
+    def _workspace_content(self) -> dict[str, bytes]:
+        return {
+            normalize_repo_path(self.root, path): path.read_bytes()
+            for path in self._walk_files(self.root)
+        }
+
+    def _index_overlay(self, current_tree: dict[str, str], entries: dict[str, IndexEntry]) -> dict[str, str]:
+        overlay = dict(current_tree)
+        for path, entry in entries.items():
+            if self._is_removed_entry(entry):
+                overlay.pop(path, None)
+            else:
+                overlay[path] = entry.hash
+        return overlay
+
+    def _removed_entry(self, path: str) -> IndexEntry:
+        return IndexEntry(path=path, hash=self.REMOVED_HASH, mode="000000", size=0, mtime=0)
+
+    def _is_removed_entry(self, entry: IndexEntry) -> bool:
+        return entry.hash == self.REMOVED_HASH and entry.mode == "000000"
+
+    def _conflicted_paths(self) -> tuple[str, ...]:
+        conflicts: list[str] = []
+        for path in self._walk_files(self.root):
+            rel_path = normalize_repo_path(self.root, path)
+            try:
+                content = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            if "<<<<<<< current" in content and "======= graft" in content and ">>>>>>>" in content:
+                conflicts.append(rel_path)
+        return tuple(sorted(conflicts))
+
+    def _selected_paths(self, paths: tuple[Path, ...], known_paths: set[str], require_known: bool = True) -> tuple[str, ...]:
+        if not paths:
+            return tuple(sorted(known_paths))
+
+        selected: set[str] = set()
+        for raw_path in paths:
+            path = (Path.cwd() / raw_path).resolve() if not raw_path.is_absolute() else raw_path.resolve()
+            if not path.is_relative_to(self.root):
+                raise AcornError(f"path is outside the grove: {raw_path}")
+            if is_internal_path(path.relative_to(self.root)):
+                raise AcornError(f"path is inside Acorn internals: {raw_path}")
+
+            rel_path = normalize_repo_path(self.root, path)
+            matches = {known for known in known_paths if known == rel_path or known.startswith(f"{rel_path}/")}
+            if matches:
+                selected.update(matches)
+            elif require_known:
+                raise AcornError(f"path is not tracked or staged: {raw_path}")
+            else:
+                selected.add(rel_path)
+        return tuple(sorted(selected))
+
+    def _diff_entry(
+        self,
+        path: str,
+        before_hash: str | None,
+        after_hash: str | None,
+        after_content: bytes | None = None,
+    ) -> DiffEntry:
+        if before_hash is None:
+            status = "added"
+            before_content = b""
+        else:
+            status = "modified"
+            before_content = self._leaf_content(before_hash)
+
+        if after_hash is None:
+            status = "removed"
+            after_content = b""
+        elif after_content is None:
+            after_content = self._leaf_content(after_hash)
+
+        before_lines = before_content.decode("utf-8", errors="replace").splitlines(keepends=True)
+        after_lines = after_content.decode("utf-8", errors="replace").splitlines(keepends=True)
+        patch = "".join(
+            unified_diff(
+                before_lines,
+                after_lines,
+                fromfile=f"a/{path}",
+                tofile=f"b/{path}",
+                lineterm="",
+            )
+        )
+        return DiffEntry(path=path, status=status, patch=patch)
 
     def _current_tree_entries(self) -> dict[str, str]:
         current = self.refs.current_acorn()
@@ -581,6 +834,38 @@ class Repository:
             target = self.root / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(conflict, encoding="utf-8")
+
+    def _graft_head_path(self) -> Path:
+        return self.acorn_dir / "GRAFT_HEAD"
+
+    def _graft_message_path(self) -> Path:
+        return self.acorn_dir / "GRAFT_MSG"
+
+    def _write_graft_state(self, source_hash: str, message: str) -> None:
+        self._graft_head_path().write_text(f"{source_hash}\n", encoding="utf-8")
+        self._graft_message_path().write_text(f"{message}\n", encoding="utf-8")
+
+    def _read_graft_head(self) -> str | None:
+        path = self._graft_head_path()
+        if not path.exists():
+            return None
+        value = path.read_text(encoding="utf-8").strip()
+        return value or None
+
+    def _has_graft_in_progress(self) -> bool:
+        return self._read_graft_head() is not None
+
+    def _read_graft_message(self) -> str | None:
+        path = self._graft_message_path()
+        if not path.exists():
+            return None
+        value = path.read_text(encoding="utf-8").strip()
+        return value or None
+
+    def _clear_graft_state(self) -> None:
+        for path in (self._graft_head_path(), self._graft_message_path()):
+            if path.exists():
+                path.unlink()
 
     def _leaf_text(self, hash_value: str | None) -> str:
         if hash_value is None:

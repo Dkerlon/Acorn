@@ -6,7 +6,8 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from acorn.core.repository import AddResult, DeleteRootResult, ForestEntry, GraftResult, HealthResult, RootResult, RootsResult, SeedResult
+from acorn.core.repository import AddResult, DeleteRootResult, ForestEntry, GraftResult, HealthResult, RmResult, RootResult, RootsResult, SeedResult
+from acorn.core.repository import DiffResult, RestoreResult
 from acorn.utils.hash import short_hash
 
 console = Console()
@@ -44,9 +45,46 @@ def render_health(result: HealthResult) -> None:
     _render_section("Changes in the garden", "~", "yellow", result.modified)
     _render_section("Removed from the garden", "-", "red", result.removed)
     _render_section("Untracked", "?", "cyan", result.untracked)
+    _render_section("Graft conflicts", "!", "red", result.conflicts)
 
-    if not any((result.staged, result.modified, result.removed, result.untracked)):
+    if not any((result.staged, result.modified, result.removed, result.untracked, result.conflicts)):
         console.print("[green]Garden is clean.[/]")
+
+
+def render_diff(result: DiffResult) -> None:
+    if not result.entries:
+        scope = "Nursery" if result.staged else "Garden"
+        console.print(f"[green]{scope} has no changes to show.[/]")
+        return
+
+    title = "Nursery Diff" if result.staged else "Garden Diff"
+    console.print(Panel.fit(f"{len(result.entries)} changed files", title=title))
+    for entry in result.entries:
+        console.print(f"\n[bold]{entry.path}[/] [dim]({entry.status})[/]")
+        console.print(entry.patch.rstrip("\n"))
+
+
+def render_restore(result: RestoreResult) -> None:
+    if result.unstaged:
+        console.print("[bold green]Removed from Nursery[/]")
+        for path in result.unstaged:
+            console.print(f"  [green]-[/] {path}")
+        return
+    if result.restored:
+        console.print("[bold green]Restored in Garden[/]")
+        for path in result.restored:
+            console.print(f"  [green]~[/] {path}")
+        return
+    console.print("[yellow]Nothing restored.[/]")
+
+
+def render_rm(result: RmResult) -> None:
+    if not result.removed:
+        console.print("[yellow]No files removed.[/]")
+        return
+    console.print("[bold green]Removed and staged[/]")
+    for path in result.removed:
+        console.print(f"  [red]-[/] {path}")
 
 
 def render_seed(result: SeedResult, verbose: bool = False) -> None:

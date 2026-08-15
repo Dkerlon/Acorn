@@ -9,6 +9,7 @@ from acorn.core.repository import AcornError, Repository
 from acorn.render.console import (
     render_add,
     render_delete_root,
+    render_diff,
     render_error,
     render_forest,
     render_graft,
@@ -16,6 +17,8 @@ from acorn.render.console import (
     render_plant,
     render_root,
     render_roots,
+    render_restore,
+    render_rm,
     render_seed,
 )
 
@@ -55,6 +58,45 @@ def health() -> None:
     try:
         repo = Repository.discover()
         render_health(repo.health())
+    except AcornError as error:
+        render_error(str(error))
+        raise typer.Exit(1) from error
+
+
+@app.command()
+def diff(
+    paths: Annotated[list[Path] | None, typer.Argument(help="Files or directories to compare.")] = None,
+    staged: Annotated[bool, typer.Option("--staged", help="Compare the Nursery with the last Acorn.")] = False,
+) -> None:
+    """Show Garden or Nursery changes."""
+    try:
+        repo = Repository.discover()
+        render_diff(repo.diff(tuple(paths or ()), staged=staged))
+    except AcornError as error:
+        render_error(str(error))
+        raise typer.Exit(1) from error
+
+
+@app.command()
+def restore(
+    paths: Annotated[list[Path], typer.Argument(help="Files or directories to restore.")],
+    staged: Annotated[bool, typer.Option("--staged", help="Remove paths from the Nursery instead of changing files.")] = False,
+) -> None:
+    """Restore files in the Garden or remove paths from the Nursery."""
+    try:
+        repo = Repository.discover()
+        render_restore(repo.restore(tuple(paths), staged=staged))
+    except AcornError as error:
+        render_error(str(error))
+        raise typer.Exit(1) from error
+
+
+@app.command()
+def rm(paths: Annotated[list[Path], typer.Argument(help="Tracked files or directories to remove.")]) -> None:
+    """Remove tracked files from the Garden and stage the removal."""
+    try:
+        repo = Repository.discover()
+        render_rm(repo.rm(tuple(paths)))
     except AcornError as error:
         render_error(str(error))
         raise typer.Exit(1) from error
@@ -119,13 +161,21 @@ def roots(
 
 @app.command()
 def graft(
-    source: Annotated[str, typer.Argument(help="Root to graft into the current Root.")],
+    source: Annotated[str | None, typer.Argument(help="Root to graft into the current Root.")] = None,
     message: Annotated[str | None, typer.Option("--message", "-m", help="Message for the merge Acorn.")] = None,
     no_fast_forward: Annotated[bool, typer.Option("--no-ff", help="Always create a merge Acorn when the source can fast-forward the current Root.")] = False,
+    continue_graft: Annotated[bool, typer.Option("--continue", help="Continue a graft after resolving conflicts.")] = False,
 ) -> None:
     """Merge another Root into the current Root."""
     try:
         repo = Repository.discover()
+        if continue_graft:
+            if source is not None:
+                raise AcornError("do not pass a root when continuing a graft.")
+            render_graft(repo.continue_graft(message=message))
+            return
+        if source is None:
+            raise AcornError("choose a root to graft.")
         render_graft(repo.graft(source, message=message, no_fast_forward=no_fast_forward))
     except AcornError as error:
         render_error(str(error))
