@@ -77,6 +77,13 @@ class RootResult:
 
 
 @dataclass(frozen=True)
+class DeleteRootResult:
+    name: str
+    acorn_hash: str | None
+    forced: bool
+
+
+@dataclass(frozen=True)
 class GraftResult:
     source: str
     target: str
@@ -317,6 +324,27 @@ class Repository:
             current=True,
             created=False,
         )
+
+    def delete_root(self, name: str, force: bool = False) -> DeleteRootResult:
+        if name == self.refs.current_branch():
+            raise AcornError("cannot delete the current root. Switch to another Root first.")
+        try:
+            root_hash = self.refs.acorn_for_branch(name)
+        except ValueError as error:
+            raise AcornError(str(error)) from error
+
+        current_hash = self.refs.current_acorn()
+        is_merged = root_hash is None or root_hash == current_hash or (
+            current_hash is not None and self._is_ancestor(root_hash, current_hash)
+        )
+        if not force and not is_merged:
+            raise AcornError(f"root is not merged: {name}. Use -F to force delete it.")
+
+        try:
+            self.refs.delete_branch(name)
+        except ValueError as error:
+            raise AcornError(str(error)) from error
+        return DeleteRootResult(name=name, acorn_hash=root_hash, forced=force and not is_merged)
 
     def graft(
         self,

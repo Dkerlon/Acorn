@@ -8,6 +8,7 @@ import typer
 from acorn.core.repository import AcornError, Repository
 from acorn.render.console import (
     render_add,
+    render_delete_root,
     render_error,
     render_forest,
     render_graft,
@@ -97,12 +98,18 @@ def forest(
 def roots(
     name: Annotated[str | None, typer.Argument(help="Root name to create or switch to.")] = None,
     switch: Annotated[bool, typer.Option("--switch", "-s", help="Switch to the root after creating it, or switch if it already exists.")] = False,
+    delete: Annotated[bool, typer.Option("--delete", "-d", help="Delete an existing Root.")] = False,
+    force: Annotated[bool, typer.Option("--force", "-F", help="Force deleting a Root that has not been grafted.")] = False,
 ) -> None:
     """List, create or switch Roots."""
     try:
         repo = Repository.discover()
         if name is None:
+            if delete:
+                raise AcornError("choose a root to delete.")
             render_roots(repo.roots())
+        elif delete:
+            render_delete_root(repo.delete_root(name, force=force))
         else:
             render_root(repo.create_root(name, switch=switch))
     except AcornError as error:

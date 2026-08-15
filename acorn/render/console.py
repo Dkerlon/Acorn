@@ -6,7 +6,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from acorn.core.repository import AddResult, ForestEntry, GraftResult, HealthResult, RootResult, RootsResult, SeedResult
+from acorn.core.repository import AddResult, DeleteRootResult, ForestEntry, GraftResult, HealthResult, RootResult, RootsResult, SeedResult
 from acorn.utils.hash import short_hash
 
 console = Console()
@@ -245,6 +245,14 @@ def render_root(result: RootResult) -> None:
     table.add_row("Acorn", short_hash(result.acorn_hash) if result.acorn_hash else "none")
     table.add_row("Current", "yes" if result.current else "no")
     console.print(Panel(table, title=action))
+
+
+def render_delete_root(result: DeleteRootResult) -> None:
+    table = Table.grid(padding=(0, 2))
+    table.add_row("Root", result.name)
+    table.add_row("Acorn", short_hash(result.acorn_hash) if result.acorn_hash else "none")
+    table.add_row("Forced", "yes" if result.forced else "no")
+    console.print(Panel(table, title="Deleted root"))
 
 
 def render_graft(result: GraftResult) -> None:

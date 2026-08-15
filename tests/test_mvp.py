@@ -158,3 +158,47 @@ def test_graft_no_ff_creates_merge_acorn_for_fast_forward(tmp_path: Path, monkey
     merge_acorn = parse_acorn(repo.objects.read(merge_hash).content)
     assert len(merge_acorn.parents) == 2
 
+
+def test_roots_delete_requires_merge_or_force(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    runner.invoke(app, ["plant"])
+    (tmp_path / "base.txt").write_text("base\n", encoding="utf-8")
+    runner.invoke(app, ["add", "."])
+    runner.invoke(app, ["seed", "-m", "Base"])
+    runner.invoke(app, ["roots", "feature", "--switch"])
+    (tmp_path / "feature.txt").write_text("feature\n", encoding="utf-8")
+    runner.invoke(app, ["add", "."])
+    runner.invoke(app, ["seed", "-m", "Feature work"])
+    runner.invoke(app, ["roots", "main", "--switch"])
+
+    safe_delete = runner.invoke(app, ["roots", "feature", "--delete"])
+    forced_delete = runner.invoke(app, ["roots", "feature", "--delete", "-F"])
+    roots_result = runner.invoke(app, ["roots"])
+
+    assert safe_delete.exit_code == 1
+    assert "not merged" in safe_delete.output
+    assert forced_delete.exit_code == 0
+    assert "Deleted root" in forced_delete.output
+    assert roots_result.exit_code == 0
+    assert "feature" not in roots_result.output
+
+
+def test_roots_delete_merged_root_without_force(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    runner.invoke(app, ["plant"])
+    (tmp_path / "base.txt").write_text("base\n", encoding="utf-8")
+    runner.invoke(app, ["add", "."])
+    runner.invoke(app, ["seed", "-m", "Base"])
+    runner.invoke(app, ["roots", "feature", "--switch"])
+    (tmp_path / "feature.txt").write_text("feature\n", encoding="utf-8")
+    runner.invoke(app, ["add", "."])
+    runner.invoke(app, ["seed", "-m", "Feature work"])
+    runner.invoke(app, ["roots", "main", "--switch"])
+    runner.invoke(app, ["graft", "feature"])
+
+    delete_result = runner.invoke(app, ["roots", "feature", "--delete"])
+
+    assert delete_result.exit_code == 0
+    assert "Deleted root" in delete_result.output
+    assert not (tmp_path / ".acorn" / "refs" / "branches" / "feature").exists()
+

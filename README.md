@@ -26,6 +26,8 @@ acorn graft feature
 acorn graft feature --no-ff
 acorn forest feature
 acorn forest --complete
+acorn roots feature --delete
+acorn roots feature --delete -F
 ```
 
 ## Development

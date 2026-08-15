@@ -74,6 +74,11 @@ class Refs:
         value = self.branch_path(name).read_text(encoding="utf-8").strip()
         return value or None
 
+    def delete_branch(self, name: str) -> None:
+        if not self.branch_exists(name):
+            raise ValueError(f"unknown root: {name}")
+        self.branch_path(name).unlink()
+
     @staticmethod
     def validate_branch_name(name: str) -> None:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
