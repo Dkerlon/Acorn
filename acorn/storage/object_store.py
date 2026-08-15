@@ -39,3 +39,15 @@ class ObjectStore:
     def path_for(self, hash_value: str) -> Path:
         return self.objects_dir / hash_value[:2] / hash_value[2:]
 
+    def hashes(self) -> tuple[str, ...]:
+        hashes: list[str] = []
+        if not self.objects_dir.exists():
+            return ()
+        for directory in sorted(self.objects_dir.iterdir()):
+            if not directory.is_dir() or len(directory.name) != 2:
+                continue
+            for path in sorted(directory.iterdir()):
+                if path.is_file():
+                    hashes.append(f"{directory.name}{path.name}")
+        return tuple(hashes)
+

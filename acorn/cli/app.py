@@ -8,12 +8,14 @@ import typer
 from acorn.core.repository import AcornError, Repository
 from acorn.render.console import (
     render_add,
+    render_count,
     render_delete_root,
     render_diff,
     render_error,
     render_forest,
     render_graft,
     render_health,
+    render_inspect,
     render_plant,
     render_root,
     render_roots,
@@ -27,6 +29,8 @@ app = typer.Typer(
     help="A Git-inspired educational version control system.",
     no_args_is_help=True,
 )
+count_app = typer.Typer(help="Count tracked Grove statistics.", no_args_is_help=True)
+app.add_typer(count_app, name="count")
 
 
 @app.command()
@@ -100,6 +104,71 @@ def rm(paths: Annotated[list[Path], typer.Argument(help="Tracked files or direct
     except AcornError as error:
         render_error(str(error))
         raise typer.Exit(1) from error
+
+
+@app.command()
+def inspect(
+    hash_value: Annotated[str, typer.Argument(help="Object hash or unique hash prefix to inspect.")],
+    raw: Annotated[bool, typer.Option("--raw", help="Show raw object content.")] = False,
+    stat: Annotated[bool, typer.Option("--stat", help="Show only object metadata.")] = False,
+) -> None:
+    """Inspect an internal Acorn object."""
+    try:
+        if raw and stat:
+            raise AcornError("choose either --raw or --stat, not both.")
+        repo = Repository.discover()
+        render_inspect(repo.inspect(hash_value), raw=raw, stat=stat)
+    except AcornError as error:
+        render_error(str(error))
+        raise typer.Exit(1) from error
+
+
+def _render_count(target: str, ext: str | None = None, by_file: bool = False) -> None:
+    try:
+        repo = Repository.discover()
+        render_count(repo.count(target, ext=ext, by_file=by_file))
+    except AcornError as error:
+        render_error(str(error))
+        raise typer.Exit(1) from error
+
+
+@count_app.command()
+def lines(
+    ext: Annotated[str | None, typer.Option("--ext", help="Only count files with this extension.")] = None,
+    by_file: Annotated[bool, typer.Option("--by-file", help="Show a line count for each file.")] = False,
+) -> None:
+    """Count lines in tracked files at the current Acorn."""
+    _render_count("lines", ext=ext, by_file=by_file)
+
+
+@count_app.command()
+def files(ext: Annotated[str | None, typer.Option("--ext", help="Only count files with this extension.")] = None) -> None:
+    """Count tracked files at the current Acorn."""
+    _render_count("files", ext=ext)
+
+
+@count_app.command()
+def objects() -> None:
+    """Count internal objects by kind."""
+    _render_count("objects")
+
+
+@count_app.command()
+def acorns() -> None:
+    """Count internal Acorn commit objects."""
+    _render_count("acorns")
+
+
+@count_app.command()
+def roots() -> None:
+    """Count Roots in the Grove."""
+    _render_count("roots")
+
+
+@count_app.command()
+def nursery() -> None:
+    """Count files currently in the Nursery."""
+    _render_count("nursery")
 
 
 @app.command()

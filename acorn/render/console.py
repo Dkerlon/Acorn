@@ -6,7 +6,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from acorn.core.repository import AddResult, DeleteRootResult, ForestEntry, GraftResult, HealthResult, RmResult, RootResult, RootsResult, SeedResult
+from acorn.core.repository import AddResult, CountResult, DeleteRootResult, ForestEntry, GraftResult, HealthResult, InspectResult, RmResult, RootResult, RootsResult, SeedResult
 from acorn.core.repository import DiffResult, RestoreResult
 from acorn.utils.hash import short_hash
 
@@ -85,6 +85,50 @@ def render_rm(result: RmResult) -> None:
     console.print("[bold green]Removed and staged[/]")
     for path in result.removed:
         console.print(f"  [red]-[/] {path}")
+
+
+def render_inspect(result: InspectResult, raw: bool = False, stat: bool = False) -> None:
+    if raw:
+        console.print(result.content.decode("utf-8", errors="replace"), markup=False)
+        return
+
+    table = Table.grid(padding=(0, 2))
+    table.add_row("Kind", result.kind)
+    table.add_row("Hash", result.hash)
+    table.add_row("Size", f"{result.size} bytes")
+    console.print(Panel(table, title="Object"))
+
+    if stat:
+        return
+
+    if result.kind == "leaf":
+        console.print(result.content.decode("utf-8", errors="replace"), markup=False)
+        return
+
+    if result.kind == "tree":
+        tree_table = Table("Mode", "Kind", "Hash", "Name")
+        for entry in result.tree_entries:
+            tree_table.add_row(entry.mode, entry.kind, short_hash(entry.hash), entry.name)
+        console.print(tree_table)
+        return
+
+    if result.kind == "acorn" and result.acorn is not None:
+        acorn = result.acorn
+        acorn_table = Table.grid(padding=(0, 2))
+        acorn_table.add_row("Tree", short_hash(acorn.tree))
+        acorn_table.add_row("Parents", ", ".join(short_hash(parent) for parent in acorn.parents) or "none")
+        acorn_table.add_row("Author", acorn.author)
+        acorn_table.add_row("Timestamp", str(acorn.timestamp))
+        acorn_table.add_row("Message", acorn.message)
+        console.print(acorn_table)
+
+
+def render_count(result: CountResult) -> None:
+    table = Table.grid(padding=(0, 2))
+    table.add_row(result.label, str(result.value))
+    for label, value in result.details:
+        table.add_row(label, str(value))
+    console.print(Panel(table, title="Count"))
 
 
 def render_seed(result: SeedResult, verbose: bool = False) -> None:

@@ -4,6 +4,7 @@ import os
 import time
 from dataclasses import dataclass
 from difflib import unified_diff
+from fnmatch import fnmatch
 from pathlib import Path
 
 from acorn.core.index import Index, IndexEntry
@@ -55,6 +56,23 @@ class RestoreResult:
 @dataclass(frozen=True)
 class RmResult:
     removed: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class InspectResult:
+    hash: str
+    kind: str
+    size: int
+    content: bytes
+    tree_entries: tuple[TreeEntry, ...] = ()
+    acorn: Acorn | None = None
+
+
+@dataclass(frozen=True)
+class CountResult:
+    label: str
+    value: int
+    details: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -213,6 +231,56 @@ class Repository:
         self.index.save(entries)
         self._remove_empty_dirs()
         return RmResult(removed=tuple(sorted(removed)))
+
+    def inspect(self, hash_prefix: str) -> InspectResult:
+        hash_value = self._resolve_hash(hash_prefix)
+        try:
+            stored = self.objects.read(hash_value)
+        except FileNotFoundError as error:
+            raise AcornError(str(error)) from error
+
+        tree_entries: tuple[TreeEntry, ...] = ()
+        acorn: Acorn | None = None
+        if stored.kind == "tree":
+            tree_entries = parse_tree(stored.content).entries
+        elif stored.kind == "acorn":
+            acorn = parse_acorn(stored.content)
+
+        return InspectResult(
+            hash=stored.hash,
+            kind=stored.kind,
+            size=len(stored.content),
+            content=stored.content,
+            tree_entries=tree_entries,
+            acorn=acorn,
+        )
+
+    def count(self, target: str, ext: str | None = None, by_file: bool = False) -> CountResult:
+        match target:
+            case "lines":
+                entries = self._filtered_tree_entries(ext)
+                by_path = tuple(
+                    (path, self._line_count(self._leaf_content(hash_value)))
+                    for path, hash_value in sorted(entries.items())
+                )
+                total = sum(value for _path, value in by_path)
+                details = by_path if by_file else (("files", len(entries)),)
+                return CountResult(label="Lines", value=total, details=details)
+            case "files":
+                entries = self._filtered_tree_entries(ext)
+                return CountResult(label="Tracked files", value=len(entries))
+            case "objects":
+                details = self._object_kind_counts()
+                return CountResult(label="Objects", value=sum(value for _kind, value in details), details=details)
+            case "acorns":
+                details = dict(self._object_kind_counts())
+                return CountResult(label="Acorns", value=details.get("acorn", 0))
+            case "roots":
+                return CountResult(label="Roots", value=len(self.refs.branches()))
+            case "nursery":
+                return CountResult(label="Nursery files", value=len(self.index.load()))
+            case _:
+                raise AcornError("unknown count target. Choose lines, files, objects, acorns, roots or nursery.")
 
     def health(self) -> HealthResult:
         entries = self.index.load()
@@ -649,6 +717,74 @@ class Repository:
             normalize_repo_path(self.root, path): path.read_bytes()
             for path in self._walk_files(self.root)
         }
+
+    def _resolve_hash(self, hash_prefix: str) -> str:
+        if not hash_prefix:
+            raise AcornError("choose an object hash to inspect.")
+        matches = tuple(hash_value for hash_value in self.objects.hashes() if hash_value.startswith(hash_prefix))
+        if not matches:
+            raise AcornError(f"object not found: {hash_prefix}")
+        if len(matches) > 1:
+            raise AcornError(f"ambiguous object hash: {hash_prefix}")
+        return matches[0]
+
+    def _object_kind_counts(self) -> tuple[tuple[str, int], ...]:
+        counts: dict[str, int] = {}
+        for hash_value in self.objects.hashes():
+            try:
+                kind = self.objects.read(hash_value).kind
+            except FileNotFoundError:
+                continue
+            counts[kind] = counts.get(kind, 0) + 1
+        return tuple(sorted(counts.items()))
+
+    def _filtered_tree_entries(self, ext: str | None) -> dict[str, str]:
+        entries = self._current_tree_entries()
+        if ext is None:
+            return entries
+        suffix = ext if ext.startswith(".") else f".{ext}"
+        return {
+            path: hash_value
+            for path, hash_value in entries.items()
+            if Path(path).suffix == suffix
+        }
+
+    def _ignore_patterns(self) -> tuple[str, ...]:
+        path = self.root / ".acornignore"
+        if not path.exists():
+            return ()
+        patterns: list[str] = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            pattern = line.strip()
+            if not pattern or pattern.startswith("#"):
+                continue
+            patterns.append(pattern.replace("\\", "/"))
+        return tuple(patterns)
+
+    def _is_ignored_path(self, path: Path, patterns: tuple[str, ...], is_dir: bool = False) -> bool:
+        rel_path = path.as_posix()
+        name = path.name
+        for pattern in patterns:
+            directory_pattern = pattern.endswith("/")
+            clean_pattern = pattern.rstrip("/")
+            if directory_pattern:
+                if is_dir and (rel_path == clean_pattern or rel_path.startswith(f"{clean_pattern}/")):
+                    return True
+                if rel_path.startswith(f"{clean_pattern}/"):
+                    return True
+                continue
+            if "/" in clean_pattern:
+                if fnmatch(rel_path, clean_pattern):
+                    return True
+            elif fnmatch(name, clean_pattern) or fnmatch(rel_path, clean_pattern):
+                return True
+        return False
+
+    @staticmethod
+    def _line_count(content: bytes) -> int:
+        if not content:
+            return 0
+        return len(content.splitlines())
 
     def _index_overlay(self, current_tree: dict[str, str], entries: dict[str, IndexEntry]) -> dict[str, str]:
         overlay = dict(current_tree)

@@ -155,6 +155,94 @@ def test_rm_stages_tracked_file_removal(tmp_path: Path, monkeypatch: pytest.Monk
     assert "hello.txt" not in repo._current_tree_entries()
 
 
+def test_inspect_shows_acorn_tree_and_leaf_objects(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    runner.invoke(app, ["plant"])
+    (tmp_path / "hello.txt").write_text("hello\nworld\n", encoding="utf-8")
+    runner.invoke(app, ["add", "hello.txt"])
+    runner.invoke(app, ["seed", "-m", "First acorn"])
+
+    repo = Repository.discover(tmp_path)
+    acorn_hash = repo.refs.current_acorn()
+    assert acorn_hash is not None
+    acorn = parse_acorn(repo.objects.read(acorn_hash).content)
+    tree_hash = acorn.tree
+    leaf_hash = repo._current_tree_entries()["hello.txt"]
+
+    acorn_result = runner.invoke(app, ["inspect", acorn_hash[:8]])
+    tree_result = runner.invoke(app, ["inspect", tree_hash, "--stat"])
+    leaf_result = runner.invoke(app, ["inspect", leaf_hash, "--raw"])
+
+    assert acorn_result.exit_code == 0
+    assert "Object" in acorn_result.output
+    assert "Kind" in acorn_result.output
+    assert "acorn" in acorn_result.output
+    assert "First acorn" in acorn_result.output
+    assert tree_result.exit_code == 0
+    assert "tree" in tree_result.output
+    assert "hello.txt" not in tree_result.output
+    assert leaf_result.exit_code == 0
+    assert "hello\nworld\n" in leaf_result.output
+
+
+def test_count_commands_report_tracked_grove_stats(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    runner.invoke(app, ["plant"])
+    (tmp_path / "hello.txt").write_text("hello\nworld\n", encoding="utf-8")
+    (tmp_path / "notes.txt").write_text("one\n", encoding="utf-8")
+    runner.invoke(app, ["add", "."])
+    nursery_result = runner.invoke(app, ["count", "nursery"])
+    runner.invoke(app, ["seed", "-m", "First acorn"])
+    runner.invoke(app, ["roots", "feature"])
+
+    lines_result = runner.invoke(app, ["count", "lines"])
+    files_result = runner.invoke(app, ["count", "files"])
+    objects_result = runner.invoke(app, ["count", "objects"])
+    acorns_result = runner.invoke(app, ["count", "acorns"])
+    roots_result = runner.invoke(app, ["count", "roots"])
+
+    assert nursery_result.exit_code == 0
+    assert "Nursery files" in nursery_result.output
+    assert "2" in nursery_result.output
+    assert lines_result.exit_code == 0
+    assert "Lines" in lines_result.output
+    assert "3" in lines_result.output
+    assert files_result.exit_code == 0
+    assert "Tracked files" in files_result.output
+    assert "2" in files_result.output
+    assert objects_result.exit_code == 0
+    assert "Objects" in objects_result.output
+    assert "leaf" in objects_result.output
+    assert "tree" in objects_result.output
+    assert "acorn" in objects_result.output
+    assert acorns_result.exit_code == 0
+    assert "Acorns" in acorns_result.output
+    assert roots_result.exit_code == 0
+    assert "Roots" in roots_result.output
+    assert "2" in roots_result.output
+
+
+def test_count_lines_and_files_can_filter_by_extension(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    runner.invoke(app, ["plant"])
+    (tmp_path / "app.py").write_text("print('a')\nprint('b')\n", encoding="utf-8")
+    (tmp_path / "README.md").write_text("title\n", encoding="utf-8")
+    runner.invoke(app, ["add", "."])
+    runner.invoke(app, ["seed", "-m", "First acorn"])
+
+    lines_result = runner.invoke(app, ["count", "lines", "--ext", ".py", "--by-file"])
+    files_result = runner.invoke(app, ["count", "files", "--ext", "md"])
+
+    assert lines_result.exit_code == 0
+    assert "Lines" in lines_result.output
+    assert "app.py" in lines_result.output
+    assert "2" in lines_result.output
+    assert "README.md" not in lines_result.output
+    assert files_result.exit_code == 0
+    assert "Tracked files" in files_result.output
+    assert "1" in files_result.output
+
+
 def test_roots_create_switch_and_graft_merge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     runner.invoke(app, ["plant"])
