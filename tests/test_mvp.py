@@ -64,6 +64,97 @@ def test_add_dot_ignores_internal_directories(tmp_path: Path, monkeypatch: pytes
     assert list(entries) == ["src/main.py"]
 
 
+def test_diff_shows_garden_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    runner.invoke(app, ["plant"])
+    (tmp_path / "hello.txt").write_text("hello\n", encoding="utf-8")
+    runner.invoke(app, ["add", "hello.txt"])
+    runner.invoke(app, ["seed", "-m", "First acorn"])
+    (tmp_path / "hello.txt").write_text("hello\nworld\n", encoding="utf-8")
+
+    result = runner.invoke(app, ["diff"])
+
+    assert result.exit_code == 0
+    assert "Garden Diff" in result.output
+    assert "hello.txt" in result.output
+    assert "+world" in result.output
+
+
+def test_diff_staged_shows_nursery_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    runner.invoke(app, ["plant"])
+    (tmp_path / "hello.txt").write_text("hello\n", encoding="utf-8")
+    runner.invoke(app, ["add", "hello.txt"])
+    runner.invoke(app, ["seed", "-m", "First acorn"])
+    (tmp_path / "hello.txt").write_text("hello\nworld\n", encoding="utf-8")
+    runner.invoke(app, ["add", "hello.txt"])
+
+    garden_result = runner.invoke(app, ["diff"])
+    staged_result = runner.invoke(app, ["diff", "--staged"])
+
+    assert garden_result.exit_code == 0
+    assert "Garden has no changes to show" in garden_result.output
+    assert staged_result.exit_code == 0
+    assert "Nursery Diff" in staged_result.output
+    assert "+world" in staged_result.output
+
+
+def test_restore_reverts_garden_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    runner.invoke(app, ["plant"])
+    (tmp_path / "hello.txt").write_text("hello\n", encoding="utf-8")
+    runner.invoke(app, ["add", "hello.txt"])
+    runner.invoke(app, ["seed", "-m", "First acorn"])
+    (tmp_path / "hello.txt").write_text("changed\n", encoding="utf-8")
+
+    result = runner.invoke(app, ["restore", "hello.txt"])
+
+    assert result.exit_code == 0
+    assert "Restored in Garden" in result.output
+    assert (tmp_path / "hello.txt").read_text(encoding="utf-8") == "hello\n"
+
+
+def test_restore_staged_removes_file_from_nursery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    runner.invoke(app, ["plant"])
+    (tmp_path / "hello.txt").write_text("hello\n", encoding="utf-8")
+    runner.invoke(app, ["add", "hello.txt"])
+
+    result = runner.invoke(app, ["restore", "--staged", "hello.txt"])
+
+    assert result.exit_code == 0
+    assert "Removed from Nursery" in result.output
+    repo = Repository.discover(tmp_path)
+    assert repo.index.load() == {}
+
+
+def test_rm_stages_tracked_file_removal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    runner.invoke(app, ["plant"])
+    (tmp_path / "hello.txt").write_text("hello\n", encoding="utf-8")
+    runner.invoke(app, ["add", "hello.txt"])
+    runner.invoke(app, ["seed", "-m", "First acorn"])
+
+    rm_result = runner.invoke(app, ["rm", "hello.txt"])
+    health_result = runner.invoke(app, ["health"])
+    diff_result = runner.invoke(app, ["diff", "--staged"])
+    seed_result = runner.invoke(app, ["seed", "-m", "Remove hello"])
+
+    assert rm_result.exit_code == 0
+    assert "Removed and staged" in rm_result.output
+    assert not (tmp_path / "hello.txt").exists()
+    assert health_result.exit_code == 0
+    assert "Changes ready to seed" in health_result.output
+    assert "hello.txt" in health_result.output
+    assert diff_result.exit_code == 0
+    assert "removed" in diff_result.output
+    assert "-hello" in diff_result.output
+    assert seed_result.exit_code == 0
+
+    repo = Repository.discover(tmp_path)
+    assert "hello.txt" not in repo._current_tree_entries()
+
+
 def test_roots_create_switch_and_graft_merge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     runner.invoke(app, ["plant"])
@@ -151,6 +242,53 @@ def test_graft_no_ff_creates_merge_acorn_for_fast_forward(tmp_path: Path, monkey
     assert "merge" in graft_result.output
     assert forest_complete_result.exit_code == 0
     assert "M " in forest_complete_result.output
+
+    repo = Repository.discover(tmp_path)
+    merge_hash = repo.refs.current_acorn()
+    assert merge_hash is not None
+    merge_acorn = parse_acorn(repo.objects.read(merge_hash).content)
+    assert len(merge_acorn.parents) == 2
+
+
+def test_graft_conflicts_can_be_resolved_and_continued(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    runner.invoke(app, ["plant"])
+    (tmp_path / "story.txt").write_text("base\n", encoding="utf-8")
+    runner.invoke(app, ["add", "."])
+    runner.invoke(app, ["seed", "-m", "Base"])
+    runner.invoke(app, ["roots", "feature", "--switch"])
+    (tmp_path / "story.txt").write_text("feature\n", encoding="utf-8")
+    runner.invoke(app, ["add", "."])
+    runner.invoke(app, ["seed", "-m", "Feature"])
+    runner.invoke(app, ["roots", "main", "--switch"])
+    (tmp_path / "story.txt").write_text("main\n", encoding="utf-8")
+    runner.invoke(app, ["add", "."])
+    runner.invoke(app, ["seed", "-m", "Main"])
+
+    graft_result = runner.invoke(app, ["graft", "feature"])
+    health_result = runner.invoke(app, ["health"])
+    blocked_seed = runner.invoke(app, ["seed", "-m", "Should not work"])
+    conflict_text = (tmp_path / "story.txt").read_text(encoding="utf-8")
+    graft_head_exists = (tmp_path / ".acorn" / "GRAFT_HEAD").exists()
+    (tmp_path / "story.txt").write_text("resolved\n", encoding="utf-8")
+    runner.invoke(app, ["add", "story.txt"])
+    blocked_normal_seed = runner.invoke(app, ["seed", "-m", "Still should not work"])
+    continue_result = runner.invoke(app, ["graft", "--continue"])
+
+    assert graft_result.exit_code == 1
+    assert "graft has conflicts" in graft_result.output
+    assert "<<<<<<< current" in conflict_text
+    assert graft_head_exists
+    assert health_result.exit_code == 0
+    assert "Graft conflicts" in health_result.output
+    assert blocked_seed.exit_code == 1
+    assert "unresolved graft conflicts" in blocked_seed.output
+    assert blocked_normal_seed.exit_code == 1
+    assert "graft in progress" in blocked_normal_seed.output
+    assert continue_result.exit_code == 0
+    assert "Roots grafted" in continue_result.output
+    assert (tmp_path / "story.txt").read_text(encoding="utf-8") == "resolved\n"
+    assert not (tmp_path / ".acorn" / "GRAFT_HEAD").exists()
 
     repo = Repository.discover(tmp_path)
     merge_hash = repo.refs.current_acorn()
