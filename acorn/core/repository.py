@@ -187,10 +187,12 @@ class Repository:
                 raise AcornError(f"path does not exist: {raw_path}")
 
         added: list[str] = []
+        ignore_patterns = self._ignore_patterns()
         for file_path in sorted(set(files)):
             if not file_path.is_relative_to(self.root):
                 raise AcornError(f"path is outside the grove: {file_path}")
-            if is_internal_path(file_path.relative_to(self.root)):
+            rel_path_obj = file_path.relative_to(self.root)
+            if is_internal_path(rel_path_obj) or self._is_ignored_path(rel_path_obj, ignore_patterns):
                 continue
 
             rel_path = normalize_repo_path(self.root, file_path)
@@ -701,16 +703,20 @@ class Repository:
 
     def _walk_files(self, root: Path) -> list[Path]:
         files: list[Path] = []
+        ignore_patterns = self._ignore_patterns()
         for dirpath, dirnames, filenames in os.walk(root):
             current = Path(dirpath)
             dirnames[:] = [
                 dirname
                 for dirname in dirnames
-                if dirname != ACORN_DIR and dirname != ".git"
+                if dirname != ACORN_DIR
+                and dirname != ".git"
+                and not self._is_ignored_path((current / dirname).relative_to(self.root), ignore_patterns, is_dir=True)
             ]
             for filename in filenames:
                 path = current / filename
-                if not is_internal_path(path.relative_to(self.root)):
+                rel_path = path.relative_to(self.root)
+                if not is_internal_path(rel_path) and not self._is_ignored_path(rel_path, ignore_patterns):
                     files.append(path)
         return files
 

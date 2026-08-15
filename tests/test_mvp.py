@@ -76,6 +76,31 @@ def test_add_dot_ignores_internal_directories(tmp_path: Path, monkeypatch: pytes
     assert list(entries) == ["src/main.py"]
 
 
+def test_acornignore_skips_matching_files_for_add_and_health(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    runner.invoke(app, ["plant"])
+    (tmp_path / ".acornignore").write_text("*.log\nbuild/\n", encoding="utf-8")
+    (tmp_path / "keep.txt").write_text("keep\n", encoding="utf-8")
+    (tmp_path / "debug.log").write_text("debug\n", encoding="utf-8")
+    (tmp_path / "build").mkdir()
+    (tmp_path / "build" / "artifact.txt").write_text("artifact\n", encoding="utf-8")
+
+    add_dot = runner.invoke(app, ["add", "."])
+    add_ignored = runner.invoke(app, ["add", "debug.log"])
+    health_result = runner.invoke(app, ["health"])
+
+    assert add_dot.exit_code == 0
+    assert "keep.txt" in add_dot.output
+    assert ".acornignore" in add_dot.output
+    assert "debug.log" not in add_dot.output
+    assert "artifact.txt" not in add_dot.output
+    assert add_ignored.exit_code == 0
+    assert "No files added" in add_ignored.output
+    assert health_result.exit_code == 0
+    assert "debug.log" not in health_result.output
+    assert "artifact.txt" not in health_result.output
+
+
 def test_diff_shows_garden_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     runner.invoke(app, ["plant"])
