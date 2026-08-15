@@ -397,6 +397,35 @@ def test_graft_conflicts_can_be_resolved_and_continued(tmp_path: Path, monkeypat
     assert len(merge_acorn.parents) == 2
 
 
+def test_graft_conflict_can_be_aborted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    runner.invoke(app, ["plant"])
+    (tmp_path / "story.txt").write_text("base\n", encoding="utf-8")
+    runner.invoke(app, ["add", "."])
+    runner.invoke(app, ["seed", "-m", "Base"])
+    runner.invoke(app, ["roots", "feature", "--switch"])
+    (tmp_path / "story.txt").write_text("feature\n", encoding="utf-8")
+    runner.invoke(app, ["add", "."])
+    runner.invoke(app, ["seed", "-m", "Feature"])
+    runner.invoke(app, ["roots", "main", "--switch"])
+    (tmp_path / "story.txt").write_text("main\n", encoding="utf-8")
+    runner.invoke(app, ["add", "."])
+    runner.invoke(app, ["seed", "-m", "Main"])
+
+    graft_result = runner.invoke(app, ["graft", "feature"])
+    abort_result = runner.invoke(app, ["graft", "--abort"])
+    health_result = runner.invoke(app, ["health"])
+
+    assert graft_result.exit_code == 1
+    assert "graft has conflicts" in graft_result.output
+    assert abort_result.exit_code == 0
+    assert "Restored in Garden" in abort_result.output
+    assert (tmp_path / "story.txt").read_text(encoding="utf-8") == "main\n"
+    assert not (tmp_path / ".acorn" / "GRAFT_HEAD").exists()
+    assert health_result.exit_code == 0
+    assert "Garden is clean" in health_result.output
+
+
 def test_roots_delete_requires_merge_or_force(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     runner.invoke(app, ["plant"])

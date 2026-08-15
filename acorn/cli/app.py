@@ -240,10 +240,18 @@ def graft(
     message: Annotated[str | None, typer.Option("--message", "-m", help="Message for the merge Acorn.")] = None,
     no_fast_forward: Annotated[bool, typer.Option("--no-ff", help="Always create a merge Acorn when the source can fast-forward the current Root.")] = False,
     continue_graft: Annotated[bool, typer.Option("--continue", help="Continue a graft after resolving conflicts.")] = False,
+    abort: Annotated[bool, typer.Option("--abort", help="Abort a graft in progress and restore the current Root.")] = False,
 ) -> None:
     """Merge another Root into the current Root."""
     try:
         repo = Repository.discover()
+        if continue_graft and abort:
+            raise AcornError("choose either --continue or --abort, not both.")
+        if abort:
+            if source is not None:
+                raise AcornError("do not pass a root when aborting a graft.")
+            render_restore(repo.abort_graft())
+            return
         if continue_graft:
             if source is not None:
                 raise AcornError("do not pass a root when continuing a graft.")

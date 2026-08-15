@@ -672,6 +672,16 @@ class Repository:
             files_changed=len(index_entries),
         )
 
+    def abort_graft(self) -> RestoreResult:
+        if not self._has_graft_in_progress():
+            raise AcornError("no graft in progress.")
+        current_entries = self._current_tree_entries()
+        workspace_entries = self._workspace_hashes()
+        self._checkout_tree(current_entries, workspace_entries)
+        self.index.save({})
+        self._clear_graft_state()
+        return RestoreResult(restored=tuple(sorted(current_entries)), unstaged=())
+
     def _write_merge_acorn(
         self,
         entries: dict[str, str],
