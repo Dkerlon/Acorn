@@ -10,8 +10,11 @@ from acorn.render.console import (
     render_add,
     render_error,
     render_forest,
+    render_graft,
     render_health,
     render_plant,
+    render_root,
+    render_roots,
     render_seed,
 )
 
@@ -77,6 +80,37 @@ def forest(limit: Annotated[int | None, typer.Option("--limit", "-n", help="Maxi
     try:
         repo = Repository.discover()
         render_forest(repo.forest(limit=limit), repo.refs.current_branch())
+    except AcornError as error:
+        render_error(str(error))
+        raise typer.Exit(1) from error
+
+
+@app.command()
+def roots(
+    name: Annotated[str | None, typer.Argument(help="Root name to create or switch to.")] = None,
+    switch: Annotated[bool, typer.Option("--switch", "-s", help="Switch to the root after creating it, or switch if it already exists.")] = False,
+) -> None:
+    """List, create or switch Roots."""
+    try:
+        repo = Repository.discover()
+        if name is None:
+            render_roots(repo.roots())
+        else:
+            render_root(repo.create_root(name, switch=switch))
+    except AcornError as error:
+        render_error(str(error))
+        raise typer.Exit(1) from error
+
+
+@app.command()
+def graft(
+    source: Annotated[str, typer.Argument(help="Root to graft into the current Root.")],
+    message: Annotated[str | None, typer.Option("--message", "-m", help="Message for the merge Acorn.")] = None,
+) -> None:
+    """Merge another Root into the current Root."""
+    try:
+        repo = Repository.discover()
+        render_graft(repo.graft(source, message=message))
     except AcornError as error:
         render_error(str(error))
         raise typer.Exit(1) from error

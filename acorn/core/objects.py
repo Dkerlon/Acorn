@@ -53,7 +53,7 @@ class Tree:
 @dataclass(frozen=True)
 class Acorn:
     tree: str
-    parent: str | None
+    parents: tuple[str, ...]
     author: str
     timestamp: int
     message: str
@@ -62,8 +62,8 @@ class Acorn:
 
     def serialize(self) -> bytes:
         lines = [f"tree {self.tree}"]
-        if self.parent:
-            lines.append(f"parent {self.parent}")
+        for parent in self.parents:
+            lines.append(f"parent {parent}")
         lines.extend(
             [
                 f"author {self.author}",
@@ -77,6 +77,10 @@ class Acorn:
     @property
     def hash(self) -> str:
         return object_hash(self.kind, self.serialize())
+
+    @property
+    def parent(self) -> str | None:
+        return self.parents[0] if self.parents else None
 
 
 def parse_tree(content: bytes) -> Tree:
@@ -93,12 +97,16 @@ def parse_tree(content: bytes) -> Tree:
 def parse_acorn(content: bytes) -> Acorn:
     header, _, message = content.decode("utf-8").partition("\n\n")
     data: dict[str, str] = {}
+    parents: list[str] = []
     for line in header.splitlines():
         key, value = line.split(" ", 1)
+        if key == "parent":
+            parents.append(value)
+            continue
         data[key] = value
     return Acorn(
         tree=data["tree"],
-        parent=data.get("parent"),
+        parents=tuple(parents),
         author=data["author"],
         timestamp=int(data["timestamp"]),
         message=message,

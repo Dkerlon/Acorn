@@ -51,6 +51,37 @@ class ForestEntry:
     message: str
 
 
+@dataclass(frozen=True)
+class RootEntry:
+    name: str
+    acorn_hash: str | None
+    current: bool
+
+
+@dataclass(frozen=True)
+class RootsResult:
+    roots: tuple[RootEntry, ...]
+
+
+@dataclass(frozen=True)
+class RootResult:
+    name: str
+    acorn_hash: str | None
+    current: bool
+    created: bool
+
+
+@dataclass(frozen=True)
+class GraftResult:
+    source: str
+    target: str
+    acorn_hash: str
+    source_hash: str
+    mode: str
+    files_changed: int
+    conflicts: tuple[str, ...] = ()
+
+
 class Repository:
     def __init__(self, root: Path) -> None:
         self.root = root.resolve()
@@ -162,7 +193,7 @@ class Repository:
         tree_hash, tree_events = self._write_tree(snapshot)
         acorn = Acorn(
             tree=tree_hash,
-            parent=parent_hash,
+            parents=(parent_hash,) if parent_hash else (),
             author=author,
             timestamp=int(time.time()),
             message=message,
@@ -208,6 +239,122 @@ class Repository:
             current = acorn.parent
         return tuple(entries)
 
+    def roots(self) -> RootsResult:
+        current = self.refs.current_branch()
+        return RootsResult(
+            roots=tuple(
+                RootEntry(name=name, acorn_hash=hash_value, current=name == current)
+                for name, hash_value in self.refs.branches().items()
+            )
+        )
+
+    def create_root(self, name: str, switch: bool = False) -> RootResult:
+        if switch:
+            self._ensure_clean_garden("switch roots")
+        if switch and self.refs.branch_exists(name):
+            return self.switch_root(name)
+        try:
+            self.refs.create_branch(name, self.refs.current_acorn())
+        except ValueError as error:
+            raise AcornError(str(error)) from error
+        if switch:
+            self.switch_root(name)
+        return RootResult(
+            name=name,
+            acorn_hash=self.refs.acorn_for_branch(name),
+            current=self.refs.current_branch() == name,
+            created=True,
+        )
+
+    def switch_root(self, name: str) -> RootResult:
+        self._ensure_clean_garden("switch roots")
+        previous_entries = self._current_tree_entries()
+        try:
+            target_hash = self.refs.acorn_for_branch(name)
+            self.refs.switch(name)
+        except ValueError as error:
+            raise AcornError(str(error)) from error
+        self._checkout_tree(self._tree_entries_for_acorn(target_hash), previous_entries)
+        self.index.save({})
+        return RootResult(
+            name=name,
+            acorn_hash=target_hash,
+            current=True,
+            created=False,
+        )
+
+    def graft(self, source: str, message: str | None = None, author: str = "Acorn User <acorn@example.local>") -> GraftResult:
+        self._ensure_clean_garden("graft roots")
+        target = self.refs.current_branch()
+        current_hash = self.refs.current_acorn()
+        try:
+            source_hash = self.refs.acorn_for_branch(source)
+        except ValueError as error:
+            raise AcornError(str(error)) from error
+
+        if source == target:
+            raise AcornError("cannot graft a root into itself.")
+        if source_hash is None:
+            raise AcornError(f"root has no acorns to graft: {source}")
+        if current_hash is None:
+            previous_entries = self._current_tree_entries()
+            target_entries = self._tree_entries_for_acorn(source_hash)
+            self.refs.update_current(source_hash)
+            self._checkout_tree(target_entries, previous_entries)
+            return GraftResult(
+                source=source,
+                target=target,
+                acorn_hash=source_hash,
+                source_hash=source_hash,
+                mode="fast-forward",
+                files_changed=self._count_changed_paths(previous_entries, target_entries),
+            )
+        if current_hash == source_hash or self._is_ancestor(source_hash, current_hash):
+            return GraftResult(source=source, target=target, acorn_hash=current_hash, source_hash=source_hash, mode="up-to-date", files_changed=0)
+        if self._is_ancestor(current_hash, source_hash):
+            previous_entries = self._current_tree_entries()
+            self.refs.update_current(source_hash)
+            target_entries = self._tree_entries_for_acorn(source_hash)
+            self._checkout_tree(target_entries, previous_entries)
+            return GraftResult(
+                source=source,
+                target=target,
+                acorn_hash=source_hash,
+                source_hash=source_hash,
+                mode="fast-forward",
+                files_changed=self._count_changed_paths(previous_entries, target_entries),
+            )
+
+        base_hash = self._merge_base(current_hash, source_hash)
+        base_entries = self._tree_entries_for_acorn(base_hash)
+        current_entries = self._tree_entries_for_acorn(current_hash)
+        source_entries = self._tree_entries_for_acorn(source_hash)
+        merged_entries, conflicts = self._merge_entries(base_entries, current_entries, source_entries)
+        if conflicts:
+            self._write_conflicts(conflicts, current_entries, source_entries)
+            raise AcornError(f"graft has conflicts: {', '.join(conflicts)}")
+
+        tree_hash, _events = self._write_tree(merged_entries)
+        acorn = Acorn(
+            tree=tree_hash,
+            parents=(current_hash, source_hash),
+            author=author,
+            timestamp=int(time.time()),
+            message=message or f"Graft {source} into {target}",
+        )
+        acorn_hash = self.objects.write(acorn.kind, acorn.serialize())
+        self.refs.update_current(acorn_hash)
+        self._checkout_tree(merged_entries, current_entries)
+        self.index.save({})
+        return GraftResult(
+            source=source,
+            target=target,
+            acorn_hash=acorn_hash,
+            source_hash=source_hash,
+            mode="merge",
+            files_changed=self._count_changed_paths(current_entries, merged_entries),
+        )
+
     def _walk_files(self, root: Path) -> list[Path]:
         files: list[Path] = []
         for dirpath, dirnames, filenames in os.walk(root):
@@ -233,11 +380,115 @@ class Repository:
 
     def _current_tree_entries(self) -> dict[str, str]:
         current = self.refs.current_acorn()
-        if not current:
+        return self._tree_entries_for_acorn(current)
+
+    def _tree_entries_for_acorn(self, acorn_hash: str | None) -> dict[str, str]:
+        if not acorn_hash:
             return {}
-        acorn_obj = self.objects.read(current)
+        acorn_obj = self.objects.read(acorn_hash)
         acorn = parse_acorn(acorn_obj.content)
         return self._flatten_tree(acorn.tree)
+
+    def _acorn_parents(self, acorn_hash: str) -> tuple[str, ...]:
+        stored = self.objects.read(acorn_hash)
+        if stored.kind != "acorn":
+            raise AcornError(f"object is not an acorn: {acorn_hash}")
+        return parse_acorn(stored.content).parents
+
+    def _ancestor_distances(self, acorn_hash: str) -> dict[str, int]:
+        distances: dict[str, int] = {}
+        stack: list[tuple[str, int]] = [(acorn_hash, 0)]
+        while stack:
+            current, distance = stack.pop()
+            if current in distances and distances[current] <= distance:
+                continue
+            distances[current] = distance
+            stack.extend((parent, distance + 1) for parent in self._acorn_parents(current))
+        return distances
+
+    def _is_ancestor(self, ancestor: str, acorn_hash: str) -> bool:
+        return ancestor in self._ancestor_distances(acorn_hash)
+
+    def _merge_base(self, left: str, right: str) -> str | None:
+        left_distances = self._ancestor_distances(left)
+        right_distances = self._ancestor_distances(right)
+        common = set(left_distances) & set(right_distances)
+        if not common:
+            return None
+        return min(common, key=lambda item: left_distances[item] + right_distances[item])
+
+    def _merge_entries(
+        self,
+        base: dict[str, str],
+        current: dict[str, str],
+        source: dict[str, str],
+    ) -> tuple[dict[str, str], tuple[str, ...]]:
+        merged: dict[str, str] = {}
+        conflicts: list[str] = []
+        for path in sorted(set(base) | set(current) | set(source)):
+            base_hash = base.get(path)
+            current_hash = current.get(path)
+            source_hash = source.get(path)
+            if current_hash == source_hash:
+                chosen = current_hash
+            elif base_hash == current_hash:
+                chosen = source_hash
+            elif base_hash == source_hash:
+                chosen = current_hash
+            else:
+                conflicts.append(path)
+                chosen = current_hash
+            if chosen is not None:
+                merged[path] = chosen
+        return merged, tuple(conflicts)
+
+    def _ensure_clean_garden(self, action: str) -> None:
+        health = self.health()
+        if any((health.staged, health.modified, health.removed, health.untracked)):
+            raise AcornError(f"cannot {action} with pending changes. Seed or clear the Garden first.")
+
+    def _checkout_tree(self, target_entries: dict[str, str], previous_entries: dict[str, str]) -> None:
+        for path in sorted(set(previous_entries) - set(target_entries), reverse=True):
+            target = self.root / path
+            if target.exists() and target.is_file():
+                target.unlink()
+        for path, hash_value in sorted(target_entries.items()):
+            target = self.root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(self._leaf_content(hash_value))
+        self._remove_empty_dirs()
+
+    def _remove_empty_dirs(self) -> None:
+        for dirpath, dirnames, filenames in os.walk(self.root, topdown=False):
+            path = Path(dirpath)
+            if path == self.root or is_internal_path(path.relative_to(self.root)):
+                continue
+            if not dirnames and not filenames:
+                path.rmdir()
+
+    def _leaf_content(self, hash_value: str) -> bytes:
+        stored = self.objects.read(hash_value)
+        if stored.kind != "leaf":
+            raise AcornError(f"object is not a leaf: {hash_value}")
+        return stored.content
+
+    def _write_conflicts(self, paths: tuple[str, ...], current: dict[str, str], source: dict[str, str]) -> None:
+        for path in paths:
+            ours = self._leaf_text(current.get(path))
+            theirs = self._leaf_text(source.get(path))
+            conflict = f"<<<<<<< current\n{ours}======= graft\n{theirs}>>>>>>>\n"
+            target = self.root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(conflict, encoding="utf-8")
+
+    def _leaf_text(self, hash_value: str | None) -> str:
+        if hash_value is None:
+            return ""
+        return self._leaf_content(hash_value).decode("utf-8", errors="replace")
+
+    @staticmethod
+    def _count_changed_paths(before: dict[str, str], after: dict[str, str]) -> int:
+        return sum(1 for path in set(before) | set(after) if before.get(path) != after.get(path))
 
     def _flatten_tree(self, tree_hash: str, prefix: str = "") -> dict[str, str]:
         stored = self.objects.read(tree_hash)

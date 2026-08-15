@@ -6,7 +6,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from acorn.core.repository import AddResult, ForestEntry, HealthResult, SeedResult
+from acorn.core.repository import AddResult, ForestEntry, GraftResult, HealthResult, RootResult, RootsResult, SeedResult
 from acorn.utils.hash import short_hash
 
 console = Console()
@@ -79,6 +79,38 @@ def render_forest(entries: tuple[ForestEntry, ...], branch: str) -> None:
         console.print(f"| {entry.author} - {_relative_time(entry.timestamp)}")
         if entry.parent:
             console.print("|")
+
+
+def render_roots(result: RootsResult) -> None:
+    table = Table("Root", "Acorn")
+    for root in result.roots:
+        name = f"* {root.name}" if root.current else f"  {root.name}"
+        table.add_row(name, short_hash(root.acorn_hash) if root.acorn_hash else "none")
+    console.print(Panel(table, title="Roots"))
+
+
+def render_root(result: RootResult) -> None:
+    action = "Created and switched to root" if result.created and result.current else "Created root" if result.created else "Switched root"
+    table = Table.grid(padding=(0, 2))
+    table.add_row("Root", result.name)
+    table.add_row("Acorn", short_hash(result.acorn_hash) if result.acorn_hash else "none")
+    table.add_row("Current", "yes" if result.current else "no")
+    console.print(Panel(table, title=action))
+
+
+def render_graft(result: GraftResult) -> None:
+    titles = {
+        "fast-forward": "Graft fast-forwarded",
+        "up-to-date": "Grove already up to date",
+        "merge": "Roots grafted",
+    }
+    table = Table.grid(padding=(0, 2))
+    table.add_row("Target", result.target)
+    table.add_row("Source", result.source, short_hash(result.source_hash))
+    table.add_row("Acorn", short_hash(result.acorn_hash))
+    table.add_row("Mode", result.mode)
+    table.add_row("Files", str(result.files_changed))
+    console.print(Panel(table, title=titles.get(result.mode, "Graft")))
 
 
 def _render_section(title: str, marker: str, color: str, paths: tuple[str, ...]) -> None:

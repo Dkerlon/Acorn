@@ -19,6 +19,10 @@ acorn add .
 acorn health
 acorn seed -m "First acorn"
 acorn forest
+acorn roots
+acorn roots feature --switch
+acorn roots main --switch
+acorn graft feature
 ```
 
 ## Development

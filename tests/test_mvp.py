@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from acorn.core.objects import parse_acorn
 from acorn.cli.app import app
 from acorn.core.repository import Repository
 
@@ -61,4 +62,42 @@ def test_add_dot_ignores_internal_directories(tmp_path: Path, monkeypatch: pytes
     repo = Repository.discover(tmp_path)
     entries = repo.index.load()
     assert list(entries) == ["src/main.py"]
+
+
+def test_roots_create_switch_and_graft_merge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    runner.invoke(app, ["plant"])
+    (tmp_path / "base.txt").write_text("base\n", encoding="utf-8")
+    runner.invoke(app, ["add", "."])
+    runner.invoke(app, ["seed", "-m", "Base"])
+
+    create_feature = runner.invoke(app, ["roots", "feature", "--switch"])
+    (tmp_path / "feature.txt").write_text("feature\n", encoding="utf-8")
+    runner.invoke(app, ["add", "."])
+    runner.invoke(app, ["seed", "-m", "Feature work"])
+    switch_main = runner.invoke(app, ["roots", "main", "--switch"])
+    (tmp_path / "main.txt").write_text("main\n", encoding="utf-8")
+    runner.invoke(app, ["add", "."])
+    runner.invoke(app, ["seed", "-m", "Main work"])
+
+    roots_result = runner.invoke(app, ["roots"])
+    graft_result = runner.invoke(app, ["graft", "feature"])
+
+    assert create_feature.exit_code == 0
+    assert "feature" in create_feature.output
+    assert switch_main.exit_code == 0
+    assert "main" in switch_main.output
+    assert roots_result.exit_code == 0
+    assert "* main" in roots_result.output
+    assert "feature" in roots_result.output
+    assert graft_result.exit_code == 0
+    assert "merge" in graft_result.output
+    assert (tmp_path / "main.txt").read_text(encoding="utf-8") == "main\n"
+    assert (tmp_path / "feature.txt").read_text(encoding="utf-8") == "feature\n"
+
+    repo = Repository.discover(tmp_path)
+    merge_hash = repo.refs.current_acorn()
+    assert merge_hash is not None
+    merge_acorn = parse_acorn(repo.objects.read(merge_hash).content)
+    assert len(merge_acorn.parents) == 2
 
