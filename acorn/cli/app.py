@@ -77,17 +77,15 @@ def seed(
 @app.command()
 def forest(
     root_name: Annotated[str | None, typer.Argument(help="Root to show. Defaults to the current Root.")] = None,
-    root_option: Annotated[str | None, typer.Option("--root", "-r", "--branch", help="Root to show. '--branch' is accepted as an alias.")] = None,
     limit: Annotated[int | None, typer.Option("--limit", "-n", help="Maximum number of Acorns to show.")] = None,
     complete: Annotated[bool, typer.Option("--complete", "-c", help="Show a didactic graph with every Root in the Grove.")] = False,
 ) -> None:
     """Show the Acorn history."""
     try:
         repo = Repository.discover()
-        selected_root = root_option or root_name
         render_forest(
-            repo.forest(limit=limit, complete=complete, include_merges=complete, root=selected_root),
-            selected_root or repo.refs.current_branch(),
+            repo.forest(limit=limit, complete=complete, include_merges=complete, root=root_name),
+            root_name or repo.refs.current_branch(),
             complete=complete,
         )
     except AcornError as error:

@@ -123,13 +123,13 @@ def test_forest_can_show_selected_root(tmp_path: Path, monkeypatch: pytest.Monke
     runner.invoke(app, ["roots", "main", "--switch"])
 
     by_argument = runner.invoke(app, ["forest", "feature"])
-    by_option = runner.invoke(app, ["forest", "--branch", "feature"])
+    help_result = runner.invoke(app, ["forest", "--help"])
 
     assert by_argument.exit_code == 0
     assert "Root: feature" in by_argument.output
     assert "Feature work" in by_argument.output
-    assert by_option.exit_code == 0
-    assert "Root: feature" in by_option.output
+    assert help_result.exit_code == 0
+    assert "--branch" not in help_result.output
 
 
 def test_graft_no_ff_creates_merge_acorn_for_fast_forward(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

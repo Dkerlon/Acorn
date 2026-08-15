@@ -25,7 +25,6 @@ acorn roots main --switch
 acorn graft feature
 acorn graft feature --no-ff
 acorn forest feature
-acorn forest --branch feature
 acorn forest --complete
 ```
 
