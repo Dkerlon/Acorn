@@ -45,10 +45,15 @@ class SeedResult:
 @dataclass(frozen=True)
 class ForestEntry:
     hash: str
-    parent: str | None
+    parents: tuple[str, ...]
     author: str
     timestamp: int
     message: str
+    roots: tuple[str, ...] = ()
+
+    @property
+    def parent(self) -> str | None:
+        return self.parents[0] if self.parents else None
 
 
 @dataclass(frozen=True)
@@ -217,26 +222,56 @@ class Repository:
             verbose_events=tuple(verbose_events),
         )
 
-    def forest(self, limit: int | None = None) -> tuple[ForestEntry, ...]:
-        entries: list[ForestEntry] = []
-        current = self.refs.current_acorn()
-        while current:
+    def forest(
+        self,
+        limit: int | None = None,
+        complete: bool = False,
+        include_merges: bool = False,
+        root: str | None = None,
+    ) -> tuple[ForestEntry, ...]:
+        root_heads = self.refs.branches()
+        root_labels: dict[str, list[str]] = {}
+        for name, hash_value in root_heads.items():
+            if hash_value:
+                root_labels.setdefault(hash_value, []).append(name)
+
+        if complete:
+            starts = tuple(hash_value for hash_value in root_heads.values() if hash_value)
+        else:
+            try:
+                current = self.refs.acorn_for_branch(root) if root else self.refs.current_acorn()
+            except ValueError as error:
+                raise AcornError(str(error)) from error
+            starts = (current,) if current else ()
+
+        entries_by_hash: dict[str, ForestEntry] = {}
+        stack = list(starts)
+        while stack:
+            current = stack.pop()
+            if current in entries_by_hash:
+                continue
             stored = self.objects.read(current)
             if stored.kind != "acorn":
                 raise AcornError(f"object is not an acorn: {current}")
             acorn = parse_acorn(stored.content)
-            entries.append(
+            entries_by_hash[current] = (
                 ForestEntry(
                     hash=current,
-                    parent=acorn.parent,
+                    parents=acorn.parents,
                     author=acorn.author,
                     timestamp=acorn.timestamp,
                     message=acorn.message,
+                    roots=tuple(sorted(root_labels.get(current, ()))),
                 )
             )
-            if limit is not None and len(entries) >= limit:
-                break
-            current = acorn.parent
+            if complete or include_merges:
+                stack.extend(acorn.parents)
+            elif acorn.parent:
+                stack.append(acorn.parent)
+
+        entries = sorted(entries_by_hash.values(), key=lambda entry: entry.timestamp, reverse=True)
+        if limit is not None:
+            entries = entries[:limit]
         return tuple(entries)
 
     def roots(self) -> RootsResult:
@@ -283,7 +318,13 @@ class Repository:
             created=False,
         )
 
-    def graft(self, source: str, message: str | None = None, author: str = "Acorn User <acorn@example.local>") -> GraftResult:
+    def graft(
+        self,
+        source: str,
+        message: str | None = None,
+        author: str = "Acorn User <acorn@example.local>",
+        no_fast_forward: bool = False,
+    ) -> GraftResult:
         self._ensure_clean_garden("graft roots")
         target = self.refs.current_branch()
         current_hash = self.refs.current_acorn()
@@ -313,8 +354,26 @@ class Repository:
             return GraftResult(source=source, target=target, acorn_hash=current_hash, source_hash=source_hash, mode="up-to-date", files_changed=0)
         if self._is_ancestor(current_hash, source_hash):
             previous_entries = self._current_tree_entries()
-            self.refs.update_current(source_hash)
             target_entries = self._tree_entries_for_acorn(source_hash)
+            if no_fast_forward:
+                acorn_hash = self._write_merge_acorn(
+                    target_entries,
+                    (current_hash, source_hash),
+                    message or f"Graft {source} into {target}",
+                    author,
+                )
+                self.refs.update_current(acorn_hash)
+                self._checkout_tree(target_entries, previous_entries)
+                self.index.save({})
+                return GraftResult(
+                    source=source,
+                    target=target,
+                    acorn_hash=acorn_hash,
+                    source_hash=source_hash,
+                    mode="merge",
+                    files_changed=self._count_changed_paths(previous_entries, target_entries),
+                )
+            self.refs.update_current(source_hash)
             self._checkout_tree(target_entries, previous_entries)
             return GraftResult(
                 source=source,
@@ -334,15 +393,12 @@ class Repository:
             self._write_conflicts(conflicts, current_entries, source_entries)
             raise AcornError(f"graft has conflicts: {', '.join(conflicts)}")
 
-        tree_hash, _events = self._write_tree(merged_entries)
-        acorn = Acorn(
-            tree=tree_hash,
-            parents=(current_hash, source_hash),
-            author=author,
-            timestamp=int(time.time()),
-            message=message or f"Graft {source} into {target}",
+        acorn_hash = self._write_merge_acorn(
+            merged_entries,
+            (current_hash, source_hash),
+            message or f"Graft {source} into {target}",
+            author,
         )
-        acorn_hash = self.objects.write(acorn.kind, acorn.serialize())
         self.refs.update_current(acorn_hash)
         self._checkout_tree(merged_entries, current_entries)
         self.index.save({})
@@ -354,6 +410,23 @@ class Repository:
             mode="merge",
             files_changed=self._count_changed_paths(current_entries, merged_entries),
         )
+
+    def _write_merge_acorn(
+        self,
+        entries: dict[str, str],
+        parents: tuple[str, str],
+        message: str,
+        author: str,
+    ) -> str:
+        tree_hash, _events = self._write_tree(entries)
+        acorn = Acorn(
+            tree=tree_hash,
+            parents=parents,
+            author=author,
+            timestamp=int(time.time()),
+            message=message,
+        )
+        return self.objects.write(acorn.kind, acorn.serialize())
 
     def _walk_files(self, root: Path) -> list[Path]:
         files: list[Path] = []

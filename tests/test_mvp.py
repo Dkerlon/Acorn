@@ -82,6 +82,7 @@ def test_roots_create_switch_and_graft_merge(tmp_path: Path, monkeypatch: pytest
 
     roots_result = runner.invoke(app, ["roots"])
     graft_result = runner.invoke(app, ["graft", "feature"])
+    forest_complete_result = runner.invoke(app, ["forest", "--complete"])
 
     assert create_feature.exit_code == 0
     assert "feature" in create_feature.output
@@ -92,8 +93,64 @@ def test_roots_create_switch_and_graft_merge(tmp_path: Path, monkeypatch: pytest
     assert "feature" in roots_result.output
     assert graft_result.exit_code == 0
     assert "merge" in graft_result.output
+    assert forest_complete_result.exit_code == 0
+    assert "All roots" in forest_complete_result.output
+    assert "Root lanes" in forest_complete_result.output
+    assert "Grafts and joins" in forest_complete_result.output
+    assert "Feature work" in forest_complete_result.output
+    assert "main" in forest_complete_result.output
+    assert "feature" in forest_complete_result.output
     assert (tmp_path / "main.txt").read_text(encoding="utf-8") == "main\n"
     assert (tmp_path / "feature.txt").read_text(encoding="utf-8") == "feature\n"
+
+    repo = Repository.discover(tmp_path)
+    merge_hash = repo.refs.current_acorn()
+    assert merge_hash is not None
+    merge_acorn = parse_acorn(repo.objects.read(merge_hash).content)
+    assert len(merge_acorn.parents) == 2
+
+
+def test_forest_can_show_selected_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    runner.invoke(app, ["plant"])
+    (tmp_path / "base.txt").write_text("base\n", encoding="utf-8")
+    runner.invoke(app, ["add", "."])
+    runner.invoke(app, ["seed", "-m", "Base"])
+    runner.invoke(app, ["roots", "feature", "--switch"])
+    (tmp_path / "feature.txt").write_text("feature\n", encoding="utf-8")
+    runner.invoke(app, ["add", "."])
+    runner.invoke(app, ["seed", "-m", "Feature work"])
+    runner.invoke(app, ["roots", "main", "--switch"])
+
+    by_argument = runner.invoke(app, ["forest", "feature"])
+    by_option = runner.invoke(app, ["forest", "--branch", "feature"])
+
+    assert by_argument.exit_code == 0
+    assert "Root: feature" in by_argument.output
+    assert "Feature work" in by_argument.output
+    assert by_option.exit_code == 0
+    assert "Root: feature" in by_option.output
+
+
+def test_graft_no_ff_creates_merge_acorn_for_fast_forward(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    runner.invoke(app, ["plant"])
+    (tmp_path / "base.txt").write_text("base\n", encoding="utf-8")
+    runner.invoke(app, ["add", "."])
+    runner.invoke(app, ["seed", "-m", "Base"])
+    runner.invoke(app, ["roots", "feature", "--switch"])
+    (tmp_path / "feature.txt").write_text("feature\n", encoding="utf-8")
+    runner.invoke(app, ["add", "."])
+    runner.invoke(app, ["seed", "-m", "Feature work"])
+    runner.invoke(app, ["roots", "main", "--switch"])
+
+    graft_result = runner.invoke(app, ["graft", "feature", "--no-ff"])
+    forest_complete_result = runner.invoke(app, ["forest", "--complete"])
+
+    assert graft_result.exit_code == 0
+    assert "merge" in graft_result.output
+    assert forest_complete_result.exit_code == 0
+    assert "M " in forest_complete_result.output
 
     repo = Repository.discover(tmp_path)
     merge_hash = repo.refs.current_acorn()

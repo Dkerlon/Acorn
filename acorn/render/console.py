@@ -65,10 +65,15 @@ def render_seed(result: SeedResult, verbose: bool = False) -> None:
             console.print(f"       SHA-256 {hash_value}")
 
 
-def render_forest(entries: tuple[ForestEntry, ...], branch: str) -> None:
-    console.print(Panel.fit(f"Branch: {branch}", title="Forest"))
+def render_forest(entries: tuple[ForestEntry, ...], branch: str, complete: bool = False) -> None:
+    scope = "All roots" if complete else f"Root: {branch}"
+    console.print(Panel.fit(scope, title="Forest"))
     if not entries:
         console.print("[yellow]The Forest is empty. Run 'acorn seed' to create the first Acorn.[/]")
+        return
+
+    if complete:
+        _render_forest_graph(entries, branch, complete=complete)
         return
 
     for index, entry in enumerate(entries):
@@ -79,6 +84,150 @@ def render_forest(entries: tuple[ForestEntry, ...], branch: str) -> None:
         console.print(f"| {entry.author} - {_relative_time(entry.timestamp)}")
         if entry.parent:
             console.print("|")
+
+
+def _render_forest_graph(entries: tuple[ForestEntry, ...], branch: str, complete: bool) -> None:
+    entry_by_hash = {entry.hash: entry for entry in entries}
+    root_names = _forest_root_names(entries, branch)
+    paths = {
+        root: _forest_root_path(root, entry_by_hash)
+        for root in root_names
+    }
+    columns = _forest_columns(paths, entry_by_hash)
+
+    if not columns:
+        console.print("[yellow]No acorns found for this Forest view.[/]")
+        return
+
+    console.print("[bold]Root lanes[/]")
+    _render_forest_lanes(root_names, paths, columns, entry_by_hash)
+    _render_forest_grafts(root_names, paths, columns, entry_by_hash)
+    _render_forest_legend(columns, entry_by_hash)
+
+
+def _forest_root_names(entries: tuple[ForestEntry, ...], branch: str) -> tuple[str, ...]:
+    names = sorted({root for entry in entries for root in entry.roots})
+    if branch in names:
+        return (branch, *tuple(name for name in names if name != branch))
+    return (branch, *tuple(names))
+
+
+def _forest_root_path(root: str, entry_by_hash: dict[str, ForestEntry]) -> tuple[str, ...]:
+    head = next((entry for entry in entry_by_hash.values() if root in entry.roots), None)
+    if head is None:
+        return ()
+
+    path: list[str] = []
+    current: str | None = head.hash
+    while current and current in entry_by_hash and current not in path:
+        path.append(current)
+        current = entry_by_hash[current].parent
+    return tuple(reversed(path))
+
+
+def _forest_columns(paths: dict[str, tuple[str, ...]], entry_by_hash: dict[str, ForestEntry]) -> tuple[str, ...]:
+    ordered: list[str] = []
+    seen: set[str] = set()
+
+    def visit(hash_value: str) -> None:
+        if hash_value in seen or hash_value not in entry_by_hash:
+            return
+        seen.add(hash_value)
+        for parent in entry_by_hash[hash_value].parents:
+            visit(parent)
+        ordered.append(hash_value)
+
+    for path in paths.values():
+        if path:
+            visit(path[-1])
+    return tuple(ordered)
+
+
+def _render_forest_lanes(
+    root_names: tuple[str, ...],
+    paths: dict[str, tuple[str, ...]],
+    columns: tuple[str, ...],
+    entry_by_hash: dict[str, ForestEntry],
+) -> None:
+    label_width = max(8, *(len(root) for root in root_names))
+    cell_width = 10
+    connector_width = 3
+    header_cells = [str(index + 1).center(cell_width) for index in range(len(columns))]
+    console.print(f"{'Root'.ljust(label_width)}  {'   '.join(header_cells)}")
+
+    for root in root_names:
+        path = paths[root]
+        path_positions = {hash_value: columns.index(hash_value) for hash_value in path if hash_value in columns}
+        cells: list[str] = []
+        for index, hash_value in enumerate(columns):
+            if hash_value not in path_positions:
+                cells.append(" " * cell_width)
+                continue
+            entry = entry_by_hash[hash_value]
+            marker = "M" if len(entry.parents) > 1 else "o"
+            head = "*" if root in entry.roots else " "
+            cells.append(f"{marker} {short_hash(hash_value)}{head}".center(cell_width))
+
+        row = root.ljust(label_width) + "  "
+        for index, cell in enumerate(cells):
+            row += cell
+            if index < len(cells) - 1:
+                row += "---" if _forest_path_crosses_gap(path_positions, index) else " " * connector_width
+        console.print(row)
+
+
+def _forest_path_crosses_gap(path_positions: dict[str, int], gap_index: int) -> bool:
+    positions = sorted(path_positions.values())
+    return any(left <= gap_index < right for left, right in zip(positions, positions[1:]))
+
+
+def _render_forest_grafts(
+    root_names: tuple[str, ...],
+    paths: dict[str, tuple[str, ...]],
+    columns: tuple[str, ...],
+    entry_by_hash: dict[str, ForestEntry],
+) -> None:
+    notes: list[str] = []
+    for hash_value in columns:
+        entry = entry_by_hash[hash_value]
+        if len(entry.parents) > 1:
+            target_roots = _roots_containing(paths, hash_value)
+            parent_roots = [
+                ", ".join(_roots_containing(paths, parent)) or "unknown"
+                for parent in entry.parents
+            ]
+            notes.append(
+                f"  M {short_hash(hash_value)} joins {', '.join(target_roots) or 'current root'} from parents {', '.join(parent_roots)}"
+            )
+
+    for root in root_names:
+        path = paths[root]
+        for parent, child in zip(path, path[1:]):
+            parent_heads = tuple(root_name for root_name in entry_by_hash[parent].roots if root_name != root)
+            if parent_heads and len(entry_by_hash[child].parents) == 1:
+                notes.append(
+                    f"  {root} continues from {', '.join(parent_heads)} at {short_hash(parent)} -> {short_hash(child)}"
+                )
+
+    if not notes:
+        return
+
+    console.print("\n[bold]Grafts and joins[/]")
+    for note in notes:
+        console.print(note)
+
+
+def _roots_containing(paths: dict[str, tuple[str, ...]], hash_value: str) -> tuple[str, ...]:
+    return tuple(root for root, path in paths.items() if hash_value in path)
+
+
+def _render_forest_legend(columns: tuple[str, ...], entry_by_hash: dict[str, ForestEntry]) -> None:
+    console.print("\n[bold]Acorns[/]")
+    for index, hash_value in enumerate(columns, start=1):
+        entry = entry_by_hash[hash_value]
+        labels = f" [{', '.join(entry.roots)}]" if entry.roots else ""
+        marker = " merge" if len(entry.parents) > 1 else ""
+        console.print(f"  {index}. {short_hash(hash_value)}{labels}{marker} - {entry.message}")
 
 
 def render_roots(result: RootsResult) -> None:

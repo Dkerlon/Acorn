@@ -75,11 +75,21 @@ def seed(
 
 
 @app.command()
-def forest(limit: Annotated[int | None, typer.Option("--limit", "-n", help="Maximum number of Acorns to show.")] = None) -> None:
+def forest(
+    root_name: Annotated[str | None, typer.Argument(help="Root to show. Defaults to the current Root.")] = None,
+    root_option: Annotated[str | None, typer.Option("--root", "-r", "--branch", help="Root to show. '--branch' is accepted as an alias.")] = None,
+    limit: Annotated[int | None, typer.Option("--limit", "-n", help="Maximum number of Acorns to show.")] = None,
+    complete: Annotated[bool, typer.Option("--complete", "-c", help="Show a didactic graph with every Root in the Grove.")] = False,
+) -> None:
     """Show the Acorn history."""
     try:
         repo = Repository.discover()
-        render_forest(repo.forest(limit=limit), repo.refs.current_branch())
+        selected_root = root_option or root_name
+        render_forest(
+            repo.forest(limit=limit, complete=complete, include_merges=complete, root=selected_root),
+            selected_root or repo.refs.current_branch(),
+            complete=complete,
+        )
     except AcornError as error:
         render_error(str(error))
         raise typer.Exit(1) from error
@@ -106,11 +116,12 @@ def roots(
 def graft(
     source: Annotated[str, typer.Argument(help="Root to graft into the current Root.")],
     message: Annotated[str | None, typer.Option("--message", "-m", help="Message for the merge Acorn.")] = None,
+    no_fast_forward: Annotated[bool, typer.Option("--no-ff", help="Always create a merge Acorn when the source can fast-forward the current Root.")] = False,
 ) -> None:
     """Merge another Root into the current Root."""
     try:
         repo = Repository.discover()
-        render_graft(repo.graft(source, message=message))
+        render_graft(repo.graft(source, message=message, no_fast_forward=no_fast_forward))
     except AcornError as error:
         render_error(str(error))
         raise typer.Exit(1) from error
